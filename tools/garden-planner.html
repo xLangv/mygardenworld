@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'">
+<title>花田排程</title>
+<style>
+:root{font:16px/1.6 "Microsoft YaHei",sans-serif;color:#20372b;background:#f6f7f1}body{max-width:840px;margin:auto;padding:24px}h1,h2{font-family:Georgia,serif}section{background:white;border:1px solid #ced9cd;border-radius:12px;padding:18px;margin:18px 0}form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}label{display:grid;gap:3px}input,button{font:inherit;padding:6px 9px;border:1px solid #799180;border-radius:5px}input{width:8em}input[type=number]{width:6em}button{cursor:pointer;background:#285d46;color:white}li{padding:6px 0}li button{margin-left:12px}small{color:#495e4e}output{font-weight:bold}
+</style>
+<main><h1>花田排程</h1><p>按游戏画面手工录入。到点后请在游戏内确认成熟和实际收获，再更新库存。</p>
+<section><h2>订单与库存</h2><form id="order"><label>花名<input name="flower" maxlength="40" required></label><label>订单总需求<input name="need" type="number" min="0" max="999999" required></label><label>现有库存<input name="stock" type="number" min="0" max="999999" required></label><button>更新该花种</button></form><ul id="orders"></ul></section>
+<section><h2>在田作物</h2><form id="plot"><label>地块名称<input name="land" maxlength="40" required></label><label>花名<input name="flower" maxlength="40" required></label><label>预计产量<input name="yield" type="number" min="1" max="999999" required></label><label>剩余分钟<input name="minutes" type="number" min="0" max="525600" required></label><button>记录地块</button></form><small>每块地记录一批作物；录错时可移除后重录。剩余不足一分钟可填 1。</small><ul id="plots"></ul></section>
+<p id="status" role="status"></p></main>
+<script>
+'use strict';
+const key = 'garden-planner-v1';
+const empty = () => ({ orders: [], plots: [] });
+const byId = id => document.getElementById(id);
+const say = message => { byId('status').textContent = message; };
+const nameOK = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 40;
+const countOK = (value,min=0) => Number.isSafeInteger(value) && value >= min && value <= 999999;
+function validate(data) {
+  return data && Array.isArray(data.orders) && Array.isArray(data.plots) &&
+    data.orders.every(o => o && nameOK(o.flower) && countOK(o.need) && countOK(o.stock)) &&
+    data.plots.every(p => p && nameOK(p.land) && nameOK(p.flower) && countOK(p.qty,1) && Number.isSafeInteger(p.due) && Math.abs(p.due) <= 8.64e15) &&
+    new Set(data.orders.map(o => o.flower)).size === data.orders.length &&
+    new Set(data.plots.map(p => p.land)).size === data.plots.length;
+}
+let data = empty();
+let persist = true;
+try {
+  const raw = localStorage.getItem(key);
+  if (raw !== null) {
+    const saved = JSON.parse(raw);
+    if (!validate(saved)) throw Error();
+    data = saved;
+  }
+} catch {
+  persist = false;
+  say('无法读取本地记录，本页仅临时使用。');
+}
+function save(message) {
+  if (persist) {
+    try { localStorage.setItem(key,JSON.stringify(data)); }
+    catch { persist = false; }
+  }
+  say(message + (persist ? '，已保存在当前浏览器。' : '，本次只保存在页面内。'));
+  render();
+}
+function row(parent, description, remove) {
+  const item = document.createElement('li');
+  item.append(description);
+  const button = document.createElement('button');
+  button.textContent = '移除';
+  button.onclick = remove;
+  item.append(button);
+  parent.append(item);
+}
+function render() {
+  const orders = byId('orders'), plots = byId('plots');
+  orders.replaceChildren();
+  plots.replaceChildren();
+  const now = Date.now();
+  for (const o of data.orders) {
+    const growing = data.plots.filter(p => p.flower === o.flower).reduce((sum,p) => sum+p.qty,0);
+    const missing = Math.max(0,o.need-o.stock-growing);
+    row(orders,o.flower+' · 需求 '+o.need+'，库存 '+o.stock+'，在田预计 '+growing+'，仍需补种产量 '+missing,() => {
+      data.orders = data.orders.filter(entry => entry !== o);
+      save('已移除需求');
+    });
+  }
+  for (const p of [...data.plots].sort((a,b) => a.due-b.due)) {
+    const mins = Math.ceil((p.due-now)/60000);
+    const time = mins <= 0 ? '已到预计收花时间' : '约 '+mins+' 分钟后收花';
+    row(plots,p.land+' · '+p.flower+' × '+p.qty+' · '+time,() => {
+      data.plots = data.plots.filter(entry => entry !== p);
+      save('已移除地块，请按游戏内实收数更新库存');
+    });
+  }
+}
+byId('order').onsubmit = event => {
+  event.preventDefault();
+  const f = new FormData(event.target);
+  const o = {flower:f.get('flower').trim(),need:Number(f.get('need')),stock:Number(f.get('stock'))};
+  if (!nameOK(o.flower)) return say('请填写花名。');
+  data.orders = [...data.orders.filter(old => old.flower !== o.flower),o];
+  save('已更新需求和库存');
+};
+byId('plot').onsubmit = event => {
+  event.preventDefault();
+  const f = new FormData(event.target);
+  const p = {land:f.get('land').trim(),flower:f.get('flower').trim(),qty:Number(f.get('yield')),due:Date.now()+60000*Number(f.get('minutes'))};
+  if (!nameOK(p.land) || !nameOK(p.flower)) return say('请填写地块名称和花名。');
+  if (data.plots.some(old => old.land === p.land)) return say('该地块已有记录。');
+  data.plots.push(p);
+  save('已记录预计收花时间');
+};
+render();
+setInterval(() => { if (!document.activeElement.closest('li')) render(); },1000*15);
+document.addEventListener('visibilitychange',() => { if (!document.hidden) render(); });
+</script></html>
